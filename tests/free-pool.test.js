@@ -827,3 +827,9 @@ test('pickAndValidate: a working curated proxy is used without touching raw feed
   assert.equal(mockFetchResponses.length, 0);
   assert.equal(mockFetchCalls.filter((c) => !c.url.includes('proxypilot-pool')).length, 0);
 });
+
+test('parseCurated: feed country "ZZ" becomes null so filterPool keeps the proven proxy', () => {
+  const pool = parseCurated(curatedPayload([{ host: '7.7.7.7', port: 1080, protocol: 'socks5', country: 'ZZ' }]), NOW);
+  assert.equal(pool[0].country, null);
+  assert.equal(filterPool(pool, { deadHosts: {} }).length, 1);
+});

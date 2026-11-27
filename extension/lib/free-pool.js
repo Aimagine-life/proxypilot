@@ -1,7 +1,8 @@
 // Free proxy pool. First choice is the pre-checked list (CURATED_URLS) that the
 // wildbots-dev/proxypilot-pool job rebuilds every 15 min by probing every feed
-// entry against Gemini — typically a few dozen live proxies out of ~11k. If it is
-// unreachable or stale, falls back to the raw public feeds (SOURCES): merged,
+// entry against Gemini (~600 of ~10k live from the job's runner; it publishes the
+// 200 fastest). If the list is unreachable or stale — or none of its proxies work
+// from the user's network — falls back to the raw public feeds (SOURCES): merged,
 // deduped, filtered. Either way one candidate is picked and validated by routing
 // a probe through Chrome's proxy. Used by the background service worker when
 // state.proxySource === 'free'.
@@ -233,7 +234,10 @@ export function parseCurated(data, now = Date.now()) {
   const out = [];
   data.items.forEach((e, i) => {
     // https: true — the job proved this proxy tunnels HTTPS to Gemini.
-    const p = makeProxy({ host: e?.host, port: e?.port, protocol: e?.protocol, country: e?.country, https: true });
+    // 'ZZ' = unknown feed country; filterPool treats it as "almost always dead",
+    // which doesn't hold for a proxy the job just proved working.
+    const country = e?.country === 'ZZ' ? null : e?.country;
+    const p = makeProxy({ host: e?.host, port: e?.port, protocol: e?.protocol, country, https: true });
     if (p) out.push({ ...p, score: 1000 - Math.floor(i / CURATED_TIER_SIZE), curated: true });
   });
   return out;

@@ -73,7 +73,7 @@
 
 - **Свой** — один прокси. Формат любой: `host:port:user:pass`, `socks5://user:pass@host:port`, `http://host:port`. Протокол определяется автоматически.
 - **Свой пул** — список своих прокси, по строке. При отказе текущего плагин сам берёт следующий.
-- **Бесплатный пул** — расширение берёт заранее проверенный список: каждые 15 минут [proxypilot-pool](https://github.com/wildbots-dev/proxypilot-pool) прогоняет все прокси из публичных списков через Gemini и оставляет рабочие. Если список недоступен — тянет публичные списки напрямую. Затем проверяет кандидатов и берёт живой и быстрый. Кнопка **↻ Сменить** берёт другой.
+- **Бесплатный пул** — расширение берёт заранее проверенный список: каждые 15 минут [proxypilot-pool](https://github.com/wildbots-dev/proxypilot-pool) прогоняет все прокси из публичных списков через Gemini и оставляет рабочие. Если список недоступен или его прокси не отвечают из твоей сети — тянет публичные списки напрямую. Затем проверяет кандидатов и берёт живой и быстрый. Кнопка **↻ Сменить** берёт другой.
 
 > ⚠️ **Бесплатные прокси публичные и не доверенные.** Не входи в важные аккаунты, пока трафик идёт через них — вход почти наверняка пометят как подозрительный. Для надёжности используй свой прокси. В popup есть явный жёлтый баннер, когда бесплатный пул активен.
 
@@ -167,7 +167,7 @@ Three sources under **Settings → Proxy source**:
 
 - **Your own** — a single proxy. Any format: `host:port:user:pass`, `socks5://user:pass@host:port`, `http://host:port`. Protocol auto-detected.
 - **Own pool** — your own list, one per line. If the current one fails, the extension picks the next.
-- **Free pool** — uses a pre-checked list: every 15 minutes [proxypilot-pool](https://github.com/wildbots-dev/proxypilot-pool) probes every proxy from the public lists against Gemini and keeps the working ones. If that list is unavailable, the extension fetches the public lists directly. It then validates candidates and finds a fast live one. **↻ Rotate** grabs another.
+- **Free pool** — uses a pre-checked list: every 15 minutes [proxypilot-pool](https://github.com/wildbots-dev/proxypilot-pool) probes every proxy from the public lists against Gemini and keeps the working ones. If that list is unavailable or its proxies don't answer from your network, the extension fetches the public lists directly. It then validates candidates and finds a fast live one. **↻ Rotate** grabs another.
 
 > ⚠️ **Free proxies are public and untrusted.** Don't sign into important accounts while routed through them — the sign-in will likely be flagged. Use your own proxy for reliability. The popup shows a clear warning banner when the free pool is active.
 
