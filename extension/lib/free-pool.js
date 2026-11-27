@@ -1,10 +1,13 @@
-// Free proxy pool — fetches several public proxy lists (see SOURCES), merges +
-// dedupes them, filters, picks one, validates it by routing test traffic through
-// Chrome's proxy. Used by the background service worker when
+// Free proxy pool. First choice is the pre-checked list (CURATED_URLS) that the
+// wildbots-dev/proxypilot-pool job rebuilds every 15 min by probing every feed
+// entry against Gemini — typically a few dozen live proxies out of ~11k. If it is
+// unreachable or stale, falls back to the raw public feeds (SOURCES): merged,
+// deduped, filtered. Either way one candidate is picked and validated by routing
+// a probe through Chrome's proxy. Used by the background service worker when
 // state.proxySource === 'free'.
 //
 // Side effects:
-//   - network fetches to the feeds in SOURCES
+//   - network fetches to CURATED_URLS, then (fallback) to the feeds in SOURCES
 //   - temporary chrome.proxy.settings.set during validateProxy (restored on return)
 //
 // Three-tier cache: memory → chrome.storage → network.
@@ -187,7 +190,7 @@ export async function fetchPool({ force = false } = {}) {
     }
   }
 
-  const pool = await fetchAllSources();
+  const pool = await loadPool();
   memoryPool = pool;
   memoryFetchedAt = now;
 
@@ -198,6 +201,51 @@ export async function fetchPool({ force = false } = {}) {
   }
 
   return memoryPool;
+}
+
+// jsDelivr first: raw.githubusercontent.com is often slow or blocked from Russian networks.
+export const CURATED_URLS = [
+  'https://cdn.jsdelivr.net/gh/wildbots-dev/proxypilot-pool@pool/pool.json',
+  'https://raw.githubusercontent.com/wildbots-dev/proxypilot-pool/pool/pool.json',
+];
+// The job runs every 15 min; older than this means it stopped — use raw feeds.
+export const CURATED_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+// Curated items arrive sorted by latency. Give each block of this many the same
+// score so filterPool shuffles within it — otherwise every user hits proxy #1.
+const CURATED_TIER_SIZE = 10;
+
+/** Validate + normalize a pool.json payload. Returns [] for anything unusable. Pure. */
+export function parseCurated(data, now = Date.now()) {
+  if (!data || data.v !== 1 || !Array.isArray(data.items)) return [];
+  const at = Date.parse(data.updatedAt);
+  if (!Number.isFinite(at) || now - at > CURATED_MAX_AGE_MS) return [];
+  const out = [];
+  data.items.forEach((e, i) => {
+    // https: true — the job proved this proxy tunnels HTTPS to Gemini.
+    const p = makeProxy({ host: e?.host, port: e?.port, protocol: e?.protocol, country: e?.country, https: true });
+    if (p) out.push({ ...p, score: 1000 - Math.floor(i / CURATED_TIER_SIZE) });
+  });
+  return out;
+}
+
+/** First fresh, non-empty curated list from CURATED_URLS, or null. */
+export async function fetchCurated() {
+  for (const url of CURATED_URLS) {
+    try {
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const pool = parseCurated(await res.json());
+      if (pool.length > 0) return pool;
+      console.warn(`[FreePool] curated list empty or stale: ${url}`);
+    } catch (err) {
+      console.warn(`[FreePool] curated list unavailable (${url}):`, err.message);
+    }
+  }
+  return null;
+}
+
+async function loadPool() {
+  return (await fetchCurated()) || fetchAllSources();
 }
 
 export const SOURCES = [
@@ -260,8 +308,13 @@ export function __resetMemoryCache() {
  * Filter a normalized pool. Drops:
  *   - entries whose country is in BLOCKED_COUNTRIES (RU/BY/CN/IR)
  *   - entries whose country is 'ZZ' (Proxifly's "unknown" — almost always dead)
- *   - entries with anonymity === 'transparent' (leak real IP, Google flags them)
+ *   - protocol 'https' (TLS to the proxy): Chrome validates the proxy's certificate
+ *     strictly and free ones are self-signed — 0 of 150 passed (2026-11-28)
  *   - entries in deadHosts (TTL pruned in-place)
+ * Anonymity is NOT filtered: "transparent" means the proxy adds X-Forwarded-For to
+ * plain-HTTP requests, but routed sites are HTTPS, tunnelled via CONNECT/SOCKS where
+ * the proxy cannot touch headers. 24 of 29 proxies that opened Gemini were
+ * "transparent" — dropping them threw away most of the live pool.
  * Sorts kept entries by score DESC, then shuffles within equal-score tiers so
  * runs don't all hit the same top-scoring proxy.
  */
@@ -275,7 +328,7 @@ export function filterPool(pool, { deadHosts = {} } = {}) {
   for (const entry of pool) {
     if (entry.country && BLOCKED_COUNTRIES.has(entry.country)) continue;
     if (entry.country === 'ZZ') continue;
-    if (entry.anonymity === 'transparent') continue;
+    if (entry.protocol === 'https') continue;
     const key = `${entry.host}:${entry.port}`;
     if (deadHosts[key]) continue;
     kept.push(entry);
