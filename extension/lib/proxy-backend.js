@@ -3,7 +3,8 @@
 // shared from pac.js so both backends route identically.
 import { buildPacScript, isHostRouted } from './pac.js';
 
-const VALIDATE_URL = 'https://detectportal.firefox.com/success.txt';
+// A Google host: a proxy Google refuses is useless for the routed AI services.
+const VALIDATE_URL = 'https://www.gstatic.com/generate_204';
 const VALIDATE_TIMEOUT_MS = 4_000;
 
 // Firefox exposes its promise APIs on `browser` natively (Chrome has no `browser`).
@@ -20,8 +21,21 @@ function pacDirective({ scheme, host, port }) {
     default:       return `PROXY ${host}:${port}`;
   }
 }
-function allThroughPac(proxy) {
-  return `function FindProxyForURL(url, host) { return "${pacDirective(proxy)}"; }`;
+/**
+ * PAC used while probing: only `probeHost` goes through the candidate, every other
+ * host keeps the routing that was live (`routedPac`), or DIRECT if none was.
+ * The routed PAC is wrapped in a function scope so its FindProxyForURL does not
+ * clash with ours.
+ */
+export function probePac(proxy, probeHost, routedPac) {
+  const routed = typeof routedPac === 'string'
+    ? `var __routed = (function () {\n${routedPac}\nreturn FindProxyForURL;\n})();`
+    : 'var __routed = null;';
+  return `${routed}
+function FindProxyForURL(url, host) {
+  if (host === ${JSON.stringify(probeHost)}) return "${pacDirective(proxy)}";
+  return __routed ? __routed(url, host) : "DIRECT";
+}`;
 }
 
 // ---- Chrome backend ----
@@ -57,7 +71,9 @@ async function chromeClear() {
 async function chromeProbe(url, proxy, timeoutMs) {
   try {
     await chrome.proxy.settings.set({
-      value: { mode: 'pac_script', pacScript: { data: allThroughPac(proxy), mandatory: true } },
+      // Not "everything through the candidate": a scan probes up to 100 random free
+      // proxies, and the user's other traffic must not ride through each of them.
+      value: { mode: 'pac_script', pacScript: { data: probePac(proxy, new URL(url).hostname, lastAppliedPac), mandatory: true } },
       scope: 'regular',
     });
     // Chrome applies the new PAC to the network stack slightly after set() resolves;

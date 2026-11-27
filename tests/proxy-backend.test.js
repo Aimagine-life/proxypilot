@@ -136,6 +136,39 @@ test('Chrome probe: restores the routing PAC after the probe (not cleared)', asy
   assert.equal(env.live(), routingPac, 'routing PAC is live again after the probe');
 });
 
+function evalPac(pac) {
+  const dnsDomainIs = (host, domain) =>
+    host.length >= domain.length && host.substring(host.length - domain.length) === domain;
+  return new Function('dnsDomainIs', `${pac}\nreturn FindProxyForURL;`)(dnsDomainIs);
+}
+
+// A scan probes up to 100 random free proxies; the probe PAC used to send ALL
+// browser traffic through each candidate. Only the probe host may go through it.
+test('Chrome probe: only the probe host goes through the candidate, the rest keeps routing', async () => {
+  const env = chromeEnv();
+  let probePacSource = null;
+  globalThis.fetch = async () => { probePacSource = env.live(); return { ok: true, status: 204 }; };
+  const m = await import(`../extension/lib/proxy-backend.js?probe3=${Date.now()}`);
+  await m.applyProxy(ROUTED_STATE);
+  await m.validateProxy({ protocol: 'http', host: '5.6.7.8', port: 3128 });
+
+  const route = evalPac(probePacSource);
+  assert.equal(route('https://www.gstatic.com/generate_204', 'www.gstatic.com'), 'PROXY 5.6.7.8:3128');
+  assert.match(route('https://gemini.google.com/', 'gemini.google.com'), /1\.2\.3\.4:1080/, 'routed host keeps the user proxy');
+  assert.equal(route('https://example.com/', 'example.com'), 'DIRECT', 'unrelated traffic stays direct');
+});
+
+test('Chrome probe: with no routing PAC, non-probe hosts go DIRECT during the probe', async () => {
+  const env = chromeEnv();
+  let probePacSource = null;
+  globalThis.fetch = async () => { probePacSource = env.live(); return { ok: true, status: 204 }; };
+  const m = await import(`../extension/lib/proxy-backend.js?probe4=${Date.now()}`);
+  await m.probeThroughProxy('https://ipinfo.io/json', { scheme: 'socks5', host: '5.6.7.8', port: 1080 }, { timeoutMs: 1000 });
+  const route = evalPac(probePacSource);
+  assert.match(route('https://ipinfo.io/json', 'ipinfo.io'), /^SOCKS5 5\.6\.7\.8:1080/);
+  assert.equal(route('https://example.com/', 'example.com'), 'DIRECT');
+});
+
 test('Chrome probe: with no PAC applied, ends cleared (no stray probe PAC)', async () => {
   const env = chromeEnv();
   globalThis.fetch = async () => ({ ok: true, status: 200 });
