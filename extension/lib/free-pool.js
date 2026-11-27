@@ -205,8 +205,10 @@ export async function fetchPool({ force = false } = {}) {
   return memoryPool;
 }
 
-// jsDelivr first: raw.githubusercontent.com is often slow or blocked from Russian networks.
+// Pages first (updated on every run); jsDelivr lags one run behind; raw last — it
+// is often slow or blocked from Russian networks.
 export const CURATED_URLS = [
+  'https://wildbots-dev.github.io/proxypilot-pool/pool.json',
   'https://cdn.jsdelivr.net/gh/wildbots-dev/proxypilot-pool@pool/pool.json',
   'https://raw.githubusercontent.com/wildbots-dev/proxypilot-pool/pool/pool.json',
 ];

@@ -34,7 +34,7 @@ beforeEach(() => {
 
   globalThis.fetch = async (url, opts) => {
     mockFetchCalls.push({ url, opts });
-    if (url.includes('wildbots-dev/proxypilot-pool')) {
+    if (url.includes('proxypilot-pool')) {
       const curated = mockCuratedResponses.shift();
       if (!curated || curated instanceof Error) throw curated || new Error('curated down');
       return curated;
@@ -743,8 +743,9 @@ test('parseCurated: latency order is kept as score tiers of 10 (shuffle within a
   assert.ok(scores[0] > scores[10] && scores[10] > scores[20]);
 });
 
-test('fetchCurated: jsDelivr down → falls back to the raw mirror', async () => {
-  mockCuratedResponses.push(new Error('jsdelivr down'));
+test('fetchCurated: Pages down, jsDelivr stale → falls back to the raw mirror', async () => {
+  mockCuratedResponses.push(new Error('pages down'));
+  mockCuratedResponses.push(mockResponse({ json: curatedPayload(CURATED_ITEMS, { updatedAt: '2020-01-01T00:00:00Z' }) }));
   mockCuratedResponses.push(mockResponse({ json: curatedPayload(CURATED_ITEMS, { updatedAt: new Date().toISOString() }) }));
   const pool = await fetchCurated();
   assert.equal(pool.length, 2);
@@ -759,7 +760,7 @@ test('fetchPool: fresh curated list is used and raw feeds are not fetched', asyn
   assert.equal(mockFetchCalls.length, 1, 'only the curated list was requested');
 });
 
-test('fetchPool: curated list stale on both mirrors → raw feeds', async () => {
+test('fetchPool: curated list stale or down on every mirror → raw feeds', async () => {
   __resetMemoryCache();
   const stale = curatedPayload(CURATED_ITEMS, { updatedAt: '2020-01-01T00:00:00Z' });
   mockCuratedResponses.push(mockResponse({ json: stale }), mockResponse({ json: stale }));
