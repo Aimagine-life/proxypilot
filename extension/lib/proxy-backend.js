@@ -3,7 +3,8 @@
 // shared from pac.js so both backends route identically.
 import { buildPacScript, isHostRouted } from './pac.js';
 
-// A Google host: a proxy Google refuses is useless for the routed AI services.
+// A Google host, so a proxy that can't reach Google fails here. Only reachability:
+// Gemini-specific blocks (captcha, region) are filtered by the proxypilot-pool job.
 const VALIDATE_URL = 'https://www.gstatic.com/generate_204';
 const VALIDATE_TIMEOUT_MS = 4_000;
 
@@ -33,7 +34,7 @@ export function probePac(proxy, probeHost, routedPac) {
     : 'var __routed = null;';
   return `${routed}
 function FindProxyForURL(url, host) {
-  if (host === ${JSON.stringify(probeHost)}) return "${pacDirective(proxy)}";
+  if (host === ${JSON.stringify(probeHost)}) return ${JSON.stringify(pacDirective(proxy))};
   return __routed ? __routed(url, host) : "DIRECT";
 }`;
 }

@@ -169,6 +169,13 @@ test('Chrome probe: with no routing PAC, non-probe hosts go DIRECT during the pr
   assert.equal(route('https://example.com/', 'example.com'), 'DIRECT');
 });
 
+test('probePac: directive is a quoted JS string even for a hostile host', async () => {
+  const m = await import(`../extension/lib/proxy-backend.js?esc=${Date.now()}`);
+  const route = evalPac(m.probePac({ scheme: 'http', host: 'a"b', port: 1 }, 'probe.test', null));
+  assert.equal(route('https://probe.test/', 'probe.test'), 'PROXY a"b:1');
+  assert.equal(route('https://other.test/', 'other.test'), 'DIRECT');
+});
+
 test('Chrome probe: with no PAC applied, ends cleared (no stray probe PAC)', async () => {
   const env = chromeEnv();
   globalThis.fetch = async () => ({ ok: true, status: 200 });

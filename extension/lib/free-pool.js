@@ -45,7 +45,9 @@ const BLOCKED_NAME_TO_ISO = { Russia: 'RU', Belarus: 'BY', China: 'CN', Iran: 'I
 export function makeProxy({ host, port, protocol, country = null, score = 0, anonymity = null, https = false }) {
   const h = String(host == null ? '' : host).trim();
   const p = Number(port);
-  if (!h || !Number.isInteger(p) || p < 1 || p > 65535) return null;
+  // Hosts end up inside a PAC script: anything beyond a plain IPv4/hostname is
+  // rejected so a crafted feed entry can't break or inject into the PAC.
+  if (!/^[A-Za-z0-9.-]+$/.test(h) || !Number.isInteger(p) || p < 1 || p > 65535) return null;
   const proto = String(protocol || '').toLowerCase();
   if (!VALID_PROTOCOLS.includes(proto)) return null;
   // SOCKS туннелирует любой TCP → HTTPS-способен; http — только если фид это явно подтвердил.
@@ -213,17 +215,24 @@ export const CURATED_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 // Curated items arrive sorted by latency. Give each block of this many the same
 // score so filterPool shuffles within it — otherwise every user hits proxy #1.
 const CURATED_TIER_SIZE = 10;
+// Most of the curated list is reachable from a typical network (14 of the top 20
+// from Russia, 2026-11-28). If this many fail, the user's network can't reach it.
+export const CURATED_MAX_ATTEMPTS = 30;
+// Short: two hung mirrors must not add 30 s before the raw-feed fallback even starts.
+const CURATED_FETCH_TIMEOUT_MS = 5_000;
+// Tolerated clock skew for an updatedAt in the future (user clock behind).
+const CURATED_FUTURE_SKEW_MS = 10 * 60 * 1000;
 
 /** Validate + normalize a pool.json payload. Returns [] for anything unusable. Pure. */
 export function parseCurated(data, now = Date.now()) {
   if (!data || data.v !== 1 || !Array.isArray(data.items)) return [];
   const at = Date.parse(data.updatedAt);
-  if (!Number.isFinite(at) || now - at > CURATED_MAX_AGE_MS) return [];
+  if (!Number.isFinite(at) || now - at > CURATED_MAX_AGE_MS || at - now > CURATED_FUTURE_SKEW_MS) return [];
   const out = [];
   data.items.forEach((e, i) => {
     // https: true — the job proved this proxy tunnels HTTPS to Gemini.
     const p = makeProxy({ host: e?.host, port: e?.port, protocol: e?.protocol, country: e?.country, https: true });
-    if (p) out.push({ ...p, score: 1000 - Math.floor(i / CURATED_TIER_SIZE) });
+    if (p) out.push({ ...p, score: 1000 - Math.floor(i / CURATED_TIER_SIZE), curated: true });
   });
   return out;
 }
@@ -232,7 +241,7 @@ export function parseCurated(data, now = Date.now()) {
 export async function fetchCurated() {
   for (const url of CURATED_URLS) {
     try {
-      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(CURATED_FETCH_TIMEOUT_MS) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const pool = parseCurated(await res.json());
       if (pool.length > 0) return pool;
@@ -379,7 +388,8 @@ export function nextWarmProxy(warmPool, deadHosts = {}, now = Date.now(), maxAge
 
 /**
  * Fetch pool, filter by deadHosts from state.freeProxy, validate candidates
- * sequentially until one passes or MAX_VALIDATION_ATTEMPTS is reached. Caller
+ * sequentially until one passes or the attempt cap is reached (CURATED_MAX_ATTEMPTS
+ * for the curated list, then one fallback scan of the raw feeds). Caller
  * can also interrupt by ignoring the response (popup closes, etc.).
  *
  * Does NOT mutate the passed-in state. Caller is responsible for writing
@@ -412,6 +422,27 @@ export async function pickAndValidate(state, { onProgress, validate = _validateP
       errorParams: allDown ? null : [err.message],
     };
   }
+  const curated = pool.some((p) => p.curated);
+  const first = await scanPool(pool, deadHosts, {
+    onProgress, validate, maxAttempts: curated ? CURATED_MAX_ATTEMPTS : MAX_VALIDATION_ATTEMPTS,
+  });
+  if (first.pick || !curated) return first;
+
+  // The curated list is checked from abroad: the user's network may reach none of
+  // it, or all of it already sits in deadHosts. Fall back to the raw feeds once.
+  let raw;
+  try {
+    raw = await fetchAllSources();
+  } catch (err) {
+    console.warn('[FreePool] raw feeds fallback failed:', err.message);
+    return first;
+  }
+  const second = await scanPool(raw, deadHosts, { onProgress, validate, maxAttempts: MAX_VALIDATION_ATTEMPTS });
+  return { ...second, attemptedHosts: [...first.attemptedHosts, ...second.attemptedHosts] };
+}
+
+/** Filter `pool` by deadHosts and validate candidates in order (see pickAndValidate). */
+async function scanPool(pool, deadHosts, { onProgress, validate, maxAttempts }) {
   const candidates = filterPool(pool, { deadHosts });
   if (candidates.length === 0) {
     return {
@@ -430,7 +461,7 @@ export async function pickAndValidate(state, { onProgress, validate = _validateP
   const httpsCapable = candidates.filter((c) => c.httpsCapable).length;
 
   const attempted = [];
-  const limit = Math.min(candidates.length, MAX_VALIDATION_ATTEMPTS);
+  const limit = Math.min(candidates.length, maxAttempts);
   const working = []; // every candidate that passed this scan: { cand, latencyMs }
   for (let i = 0; i < limit; i++) {
     const cand = candidates[i];
