@@ -13,6 +13,7 @@
 [![Chrome Web Store](https://img.shields.io/chrome-web-store/v/gmbihijfnafhpafknokdnkkafbbkbehj?logo=googlechrome&logoColor=white&label=Chrome%20Web%20Store&color=4285F4)](https://chromewebstore.google.com/detail/proxypilot/gmbihijfnafhpafknokdnkkafbbkbehj)
 [![Firefox Add-ons](https://img.shields.io/amo/v/proxypilot?logo=firefoxbrowser&logoColor=white&label=Firefox%20Add-ons&color=FF7139)](https://addons.mozilla.org/firefox/addon/proxypilot/)
 [![License: MIT](https://img.shields.io/github/license/Aimagine-life/proxypilot?color=brightgreen)](LICENSE)
+[![Powered by Hubris](https://hubris.pro/badge/10825225.svg)](https://hubris.pro/r/10825225)
 
 **Русский · [English](#english)**
 
