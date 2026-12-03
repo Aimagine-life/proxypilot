@@ -3,8 +3,7 @@
 // shared from pac.js so both backends route identically.
 import { buildPacScript, isHostRouted } from './pac.js';
 
-// A Google host, so a proxy that can't reach Google fails here. Only reachability:
-// Gemini-specific blocks (captcha, region) are filtered by the proxypilot-pool job.
+// A Google host, so a proxy that can't reach Google fails here (reachability only).
 const VALIDATE_URL = 'https://www.gstatic.com/generate_204';
 const VALIDATE_TIMEOUT_MS = 4_000;
 

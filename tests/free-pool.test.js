@@ -6,16 +6,12 @@ let mockStorage;
 let mockProxyConfig;
 let mockFetchResponses;
 let mockFetchCalls;
-let mockCuratedResponses;
 
 beforeEach(() => {
   mockStorage = {};
   mockProxyConfig = null;
   mockFetchResponses = [];   // queue: each call shifts one
   mockFetchCalls = [];
-  // Curated-list fetches get their own queue; empty = list unavailable, so tests
-  // that only queue raw-feed responses exercise the raw-feed fallback.
-  mockCuratedResponses = [];
 
   globalThis.chrome = {
     storage: {
@@ -34,11 +30,6 @@ beforeEach(() => {
 
   globalThis.fetch = async (url, opts) => {
     mockFetchCalls.push({ url, opts });
-    if (url.includes('proxypilot-pool')) {
-      const curated = mockCuratedResponses.shift();
-      if (!curated || curated instanceof Error) throw curated || new Error('curated down');
-      return curated;
-    }
     const resp = mockFetchResponses.shift();
     if (!resp) throw new Error(`unexpected fetch: ${url}`);
     if (resp instanceof Error) throw resp;
@@ -709,127 +700,8 @@ test('pickAndValidate: validatedAt зафиксирован во время ва
     `validatedAt=${result.pick.validatedAt} vs validation=${stampAtValidation}`);
 });
 
-// ---- curated list (wildbots-dev/proxypilot-pool) ----
-import { parseCurated, fetchCurated, CURATED_URLS, CURATED_MAX_AGE_MS } from '../extension/lib/free-pool.js';
-
-const NOW = Date.parse('2026-11-28T12:00:00Z');
-function curatedPayload(items, { updatedAt = new Date(NOW - 60_000).toISOString() } = {}) {
-  return { v: 1, updatedAt, checked: 11000, live: items.length, items };
-}
-const CURATED_ITEMS = [
-  { host: '1.1.1.1', port: 1080, protocol: 'socks5', country: 'DE', geo: 'DEU', latencyMs: 300 },
-  { host: '2.2.2.2', port: 8080, protocol: 'http', country: 'US', geo: 'USA', latencyMs: 900 },
-];
-
-test('parseCurated: fresh payload → normalized proxies, http marked HTTPS-capable', () => {
-  const pool = parseCurated(curatedPayload(CURATED_ITEMS), NOW);
-  assert.deepEqual(pool.map((p) => `${p.protocol}://${p.host}:${p.port}`), ['socks5://1.1.1.1:1080', 'http://2.2.2.2:8080']);
-  assert.equal(pool[1].httpsCapable, true);
-  assert.equal(pool[0].country, 'DE');
-});
-
-test('parseCurated: stale, wrong version or malformed → []', () => {
-  const stale = new Date(NOW - CURATED_MAX_AGE_MS - 1).toISOString();
-  assert.deepEqual(parseCurated(curatedPayload(CURATED_ITEMS, { updatedAt: stale }), NOW), []);
-  assert.deepEqual(parseCurated({ ...curatedPayload(CURATED_ITEMS), v: 2 }, NOW), []);
-  assert.deepEqual(parseCurated({ v: 1, updatedAt: 'garbage', items: CURATED_ITEMS }, NOW), []);
-  assert.deepEqual(parseCurated(null, NOW), []);
-});
-
-test('parseCurated: latency order is kept as score tiers of 10 (shuffle within a tier)', () => {
-  const items = Array.from({ length: 25 }, (_, i) => ({ host: `10.0.0.${i}`, port: 1080, protocol: 'socks5', country: 'DE' }));
-  const scores = parseCurated(curatedPayload(items), NOW).map((p) => p.score);
-  assert.equal(new Set(scores.slice(0, 10)).size, 1);
-  assert.ok(scores[0] > scores[10] && scores[10] > scores[20]);
-});
-
-test('fetchCurated: Pages down, jsDelivr stale → falls back to the raw mirror', async () => {
-  mockCuratedResponses.push(new Error('pages down'));
-  mockCuratedResponses.push(mockResponse({ json: curatedPayload(CURATED_ITEMS, { updatedAt: '2020-01-01T00:00:00Z' }) }));
-  mockCuratedResponses.push(mockResponse({ json: curatedPayload(CURATED_ITEMS, { updatedAt: new Date().toISOString() }) }));
-  const pool = await fetchCurated();
-  assert.equal(pool.length, 2);
-  assert.deepEqual(mockFetchCalls.map((c) => c.url), CURATED_URLS);
-});
-
-test('fetchPool: fresh curated list is used and raw feeds are not fetched', async () => {
-  __resetMemoryCache();
-  mockCuratedResponses.push(mockResponse({ json: curatedPayload(CURATED_ITEMS, { updatedAt: new Date().toISOString() }) }));
-  const pool = await fetchPool({ force: true });
-  assert.equal(pool.length, 2);
-  assert.equal(mockFetchCalls.length, 1, 'only the curated list was requested');
-});
-
-test('fetchPool: curated list stale or down on every mirror → raw feeds', async () => {
-  __resetMemoryCache();
-  const stale = curatedPayload(CURATED_ITEMS, { updatedAt: '2020-01-01T00:00:00Z' });
-  mockCuratedResponses.push(mockResponse({ json: stale }), mockResponse({ json: stale }));
-  for (let i = 0; i < SOURCES.length - 1; i++) mockFetchResponses.push(mockResponse({ text: '[]' }));
-  mockFetchResponses.push(mockResponse({ text: '9.9.9.9:1080\n' })); // hookzof (txt socks5)
-  const pool = await fetchPool({ force: true });
-  assert.deepEqual(pool.map((p) => p.host), ['9.9.9.9']);
-});
-
-import { CURATED_MAX_ATTEMPTS } from '../extension/lib/free-pool.js';
-
-function freshCurated(items) {
-  return mockResponse({ json: curatedPayload(items, { updatedAt: new Date().toISOString() }) });
-}
-const curatedHosts = (n) => Array.from({ length: n }, (_, i) => ({ host: `10.0.0.${i}`, port: 1080, protocol: 'socks5', country: 'DE' }));
-
-test('parseCurated: updatedAt far in the future (user clock behind) → []', () => {
-  const future = new Date(NOW + 60 * 60 * 1000).toISOString();
-  assert.deepEqual(parseCurated(curatedPayload(CURATED_ITEMS, { updatedAt: future }), NOW), []);
-});
-
 test('makeProxy: host with PAC-breaking characters → null', () => {
   assert.equal(makeProxy({ host: '1.1.1.1"; } function x(){', port: 80, protocol: 'http' }), null);
   assert.equal(makeProxy({ host: 'proxy example', port: 80, protocol: 'http' }), null);
   assert.ok(makeProxy({ host: 'proxy-1.example.com', port: 80, protocol: 'http' }));
-});
-
-test('pickAndValidate: curated proxies unreachable → falls back to raw feeds', async () => {
-  __resetMemoryCache();
-  mockCuratedResponses.push(freshCurated(curatedHosts(3)));
-  queuePool([{ protocol: 'socks5', ip: '9.9.9.9', port: 1080, anonymity: 'elite', score: 100, geolocation: { country: 'NL' } }]);
-  const validate = async (c) => ({ ok: c.host === '9.9.9.9', latencyMs: 200 });
-  const result = await pickAndValidate({ freeProxy: { deadHosts: {} } }, { validate });
-  assert.equal(result.pick.host, '9.9.9.9');
-  assert.equal(result.attemptedHosts.length, 4, '3 curated + 1 raw');
-});
-
-test('pickAndValidate: all curated proxies in deadHosts → raw feeds, not "no suitable"', async () => {
-  __resetMemoryCache();
-  const items = curatedHosts(2);
-  mockCuratedResponses.push(freshCurated(items));
-  queuePool([{ protocol: 'socks5', ip: '9.9.9.9', port: 1080, anonymity: 'elite', score: 100, geolocation: { country: 'NL' } }]);
-  const deadHosts = Object.fromEntries(items.map((p) => [`${p.host}:${p.port}`, Date.now() + 60_000]));
-  const result = await pickAndValidate({ freeProxy: { deadHosts } }, { validate: async () => ({ ok: true, latencyMs: 100 }) });
-  assert.equal(result.pick.host, '9.9.9.9');
-});
-
-test('pickAndValidate: curated scan is capped at CURATED_MAX_ATTEMPTS before the fallback', async () => {
-  __resetMemoryCache();
-  mockCuratedResponses.push(freshCurated(curatedHosts(CURATED_MAX_ATTEMPTS + 10)));
-  queuePool([]);
-  let probes = 0;
-  const result = await pickAndValidate({ freeProxy: { deadHosts: {} } }, { validate: async () => { probes++; return { ok: false }; } });
-  assert.equal(probes, CURATED_MAX_ATTEMPTS);
-  assert.equal(result.pick, null);
-  assert.equal(result.attemptedHosts.length, CURATED_MAX_ATTEMPTS);
-});
-
-test('pickAndValidate: a working curated proxy is used without touching raw feeds', async () => {
-  __resetMemoryCache();
-  mockCuratedResponses.push(freshCurated(curatedHosts(1)));
-  const result = await pickAndValidate({ freeProxy: { deadHosts: {} } }, { validate: async () => ({ ok: true, latencyMs: 300 }) });
-  assert.equal(result.pick.host, '10.0.0.0');
-  assert.equal(mockFetchResponses.length, 0);
-  assert.equal(mockFetchCalls.filter((c) => !c.url.includes('proxypilot-pool')).length, 0);
-});
-
-test('parseCurated: feed country "ZZ" becomes null so filterPool keeps the proven proxy', () => {
-  const pool = parseCurated(curatedPayload([{ host: '7.7.7.7', port: 1080, protocol: 'socks5', country: 'ZZ' }]), NOW);
-  assert.equal(pool[0].country, null);
-  assert.equal(filterPool(pool, { deadHosts: {} }).length, 1);
 });

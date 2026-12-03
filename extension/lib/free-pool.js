@@ -1,14 +1,10 @@
-// Free proxy pool. First choice is the pre-checked list (CURATED_URLS) that the
-// wildbots-dev/proxypilot-pool job rebuilds every 15 min by probing every feed
-// entry against Gemini (~600 of ~10k live from the job's runner; it publishes the
-// 200 fastest). If the list is unreachable or stale — or none of its proxies work
-// from the user's network — falls back to the raw public feeds (SOURCES): merged,
-// deduped, filtered. Either way one candidate is picked and validated by routing
-// a probe through Chrome's proxy. Used by the background service worker when
+// Free proxy pool — fetches several public proxy lists (see SOURCES), merges +
+// dedupes them, filters, picks one, validates it by routing a probe through
+// Chrome's proxy. Used by the background service worker when
 // state.proxySource === 'free'.
 //
 // Side effects:
-//   - network fetches to CURATED_URLS, then (fallback) to the feeds in SOURCES
+//   - network fetches to the feeds in SOURCES
 //   - temporary chrome.proxy.settings.set during validateProxy (restored on return)
 //
 // Three-tier cache: memory → chrome.storage → network.
@@ -193,7 +189,7 @@ export async function fetchPool({ force = false } = {}) {
     }
   }
 
-  const pool = await loadPool();
+  const pool = await fetchAllSources();
   memoryPool = pool;
   memoryFetchedAt = now;
 
@@ -204,63 +200,6 @@ export async function fetchPool({ force = false } = {}) {
   }
 
   return memoryPool;
-}
-
-// Pages first (updated on every run); jsDelivr lags one run behind; raw last — it
-// is often slow or blocked from Russian networks.
-export const CURATED_URLS = [
-  'https://wildbots-dev.github.io/proxypilot-pool/pool.json',
-  'https://cdn.jsdelivr.net/gh/wildbots-dev/proxypilot-pool@pool/pool.json',
-  'https://raw.githubusercontent.com/wildbots-dev/proxypilot-pool/pool/pool.json',
-];
-// The job runs every 15 min; older than this means it stopped — use raw feeds.
-export const CURATED_MAX_AGE_MS = 2 * 60 * 60 * 1000;
-// Curated items arrive sorted by latency. Give each block of this many the same
-// score so filterPool shuffles within it — otherwise every user hits proxy #1.
-const CURATED_TIER_SIZE = 10;
-// Most of the curated list is reachable from a typical network (14 of the top 20
-// from Russia, 2026-11-28). If this many fail, the user's network can't reach it.
-export const CURATED_MAX_ATTEMPTS = 30;
-// Short: two hung mirrors must not add 30 s before the raw-feed fallback even starts.
-const CURATED_FETCH_TIMEOUT_MS = 5_000;
-// Tolerated clock skew for an updatedAt in the future (user clock behind).
-const CURATED_FUTURE_SKEW_MS = 10 * 60 * 1000;
-
-/** Validate + normalize a pool.json payload. Returns [] for anything unusable. Pure. */
-export function parseCurated(data, now = Date.now()) {
-  if (!data || data.v !== 1 || !Array.isArray(data.items)) return [];
-  const at = Date.parse(data.updatedAt);
-  if (!Number.isFinite(at) || now - at > CURATED_MAX_AGE_MS || at - now > CURATED_FUTURE_SKEW_MS) return [];
-  const out = [];
-  data.items.forEach((e, i) => {
-    // https: true — the job proved this proxy tunnels HTTPS to Gemini.
-    // 'ZZ' = unknown feed country; filterPool treats it as "almost always dead",
-    // which doesn't hold for a proxy the job just proved working.
-    const country = e?.country === 'ZZ' ? null : e?.country;
-    const p = makeProxy({ host: e?.host, port: e?.port, protocol: e?.protocol, country, https: true });
-    if (p) out.push({ ...p, score: 1000 - Math.floor(i / CURATED_TIER_SIZE), curated: true });
-  });
-  return out;
-}
-
-/** First fresh, non-empty curated list from CURATED_URLS, or null. */
-export async function fetchCurated() {
-  for (const url of CURATED_URLS) {
-    try {
-      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(CURATED_FETCH_TIMEOUT_MS) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const pool = parseCurated(await res.json());
-      if (pool.length > 0) return pool;
-      console.warn(`[FreePool] curated list empty or stale: ${url}`);
-    } catch (err) {
-      console.warn(`[FreePool] curated list unavailable (${url}):`, err.message);
-    }
-  }
-  return null;
-}
-
-async function loadPool() {
-  return (await fetchCurated()) || fetchAllSources();
 }
 
 export const SOURCES = [
@@ -394,8 +333,7 @@ export function nextWarmProxy(warmPool, deadHosts = {}, now = Date.now(), maxAge
 
 /**
  * Fetch pool, filter by deadHosts from state.freeProxy, validate candidates
- * sequentially until one passes or the attempt cap is reached (CURATED_MAX_ATTEMPTS
- * for the curated list, then one fallback scan of the raw feeds). Caller
+ * sequentially until one passes or MAX_VALIDATION_ATTEMPTS is reached. Caller
  * can also interrupt by ignoring the response (popup closes, etc.).
  *
  * Does NOT mutate the passed-in state. Caller is responsible for writing
@@ -428,27 +366,11 @@ export async function pickAndValidate(state, { onProgress, validate = _validateP
       errorParams: allDown ? null : [err.message],
     };
   }
-  const curated = pool.some((p) => p.curated);
-  const first = await scanPool(pool, deadHosts, {
-    onProgress, validate, maxAttempts: curated ? CURATED_MAX_ATTEMPTS : MAX_VALIDATION_ATTEMPTS,
-  });
-  if (first.pick || !curated) return first;
-
-  // The curated list is checked from abroad: the user's network may reach none of
-  // it, or all of it already sits in deadHosts. Fall back to the raw feeds once.
-  let raw;
-  try {
-    raw = await fetchAllSources();
-  } catch (err) {
-    console.warn('[FreePool] raw feeds fallback failed:', err.message);
-    return first;
-  }
-  const second = await scanPool(raw, deadHosts, { onProgress, validate, maxAttempts: MAX_VALIDATION_ATTEMPTS });
-  return { ...second, attemptedHosts: [...first.attemptedHosts, ...second.attemptedHosts] };
+  return scanPool(pool, deadHosts, { onProgress, validate });
 }
 
 /** Filter `pool` by deadHosts and validate candidates in order (see pickAndValidate). */
-async function scanPool(pool, deadHosts, { onProgress, validate, maxAttempts }) {
+async function scanPool(pool, deadHosts, { onProgress, validate }) {
   const candidates = filterPool(pool, { deadHosts });
   if (candidates.length === 0) {
     return {
@@ -467,7 +389,7 @@ async function scanPool(pool, deadHosts, { onProgress, validate, maxAttempts }) 
   const httpsCapable = candidates.filter((c) => c.httpsCapable).length;
 
   const attempted = [];
-  const limit = Math.min(candidates.length, maxAttempts);
+  const limit = Math.min(candidates.length, MAX_VALIDATION_ATTEMPTS);
   const working = []; // every candidate that passed this scan: { cand, latencyMs }
   for (let i = 0; i < limit; i++) {
     const cand = candidates[i];
